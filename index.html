@@ -1,0 +1,605 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Graveyard Guardians</title>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;background:#090d18;color:#f4eddf;
+ font-family:Georgia,serif;overflow:hidden
+}
+canvas{
+ display:block;width:100vw;height:100dvh;
+ touch-action:manipulation
+}
+#hud{
+ position:fixed;top:7px;left:7px;right:7px;
+ display:flex;justify-content:space-between;gap:4px;
+ pointer-events:none
+}
+.stat{
+ background:#121b2ddd;border:1px solid #82729b;
+ border-radius:8px;padding:7px;font-size:12px
+}
+#controls{
+ position:fixed;bottom:5px;left:0;right:0;
+ display:flex;flex-wrap:wrap;justify-content:center;
+ gap:5px;padding:7px
+}
+button{
+ background:#282341;color:#f5eaff;
+ border:1px solid #9b80b7;border-radius:8px;
+ padding:9px;font-weight:bold;font-size:12px
+}
+button.selected{background:#8055a5}
+#panel{
+ position:fixed;inset:0;background:#080b18ed;
+ display:flex;align-items:center;justify-content:center;
+ text-align:center;padding:20px
+}
+#box{
+ max-width:400px;background:#171a30;
+ border:2px solid #9b80b7;border-radius:16px;
+ padding:25px;box-shadow:0 0 45px #6d438b66
+}
+h1{color:#e4caff;text-shadow:0 0 18px #a56de0;font-size:32px}
+p{color:#c9c3d8;line-height:1.5}
+#message{
+ position:fixed;top:62px;left:50%;
+ transform:translateX(-50%);background:#171a30;
+ border:1px solid #9b80b7;padding:9px 14px;
+ border-radius:8px;display:none;text-align:center;
+ font-size:13px
+}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="hud">
+ <div class="stat">🪙 <span id="gold">180</span></div>
+ <div class="stat">♥ <span id="lives">20</span></div>
+ <div class="stat">WAVE <span id="wave">0</span></div>
+ <div class="stat">☠ <span id="kills">0</span></div>
+</div>
+
+<div id="message"></div>
+
+<div id="controls">
+ <button data-t="vampire">Vampire 65</button>
+ <button data-t="priest">Priest 75</button>
+ <button data-t="mage">Ghost Mage 90</button>
+ <button data-t="archer">Archer 55</button>
+ <button data-t="alchemist">Alchemist 100</button>
+ <button id="waveBtn">START WAVE</button>
+ <button id="upgradeBtn">UPGRADE</button>
+ <button id="cancelBtn">CANCEL</button>
+</div>
+
+<div id="panel">
+ <div id="box">
+  <h1>GRAVEYARD<br>GUARDIANS</h1>
+  <p>The dead are rising beneath the moon.</p>
+  <p>Build your towers. Defend the graveyard. Survive the waves.</p>
+  <button id="playBtn">ENTER THE GRAVEYARD</button>
+ </div>
+</div>
+
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+const $=id=>document.getElementById(id);
+const W=900,H=600;
+
+let dpr=1;
+function resize(){
+ dpr=Math.min(devicePixelRatio||1,2);
+ canvas.width=innerWidth*dpr;
+ canvas.height=innerHeight*dpr;
+}
+addEventListener("resize",resize);
+resize();
+
+const path=[
+ {x:-20,y:170},{x:160,y:170},{x:160,y:355},
+ {x:350,y:355},{x:350,y:145},{x:565,y:145},
+ {x:565,y:430},{x:755,y:430},{x:755,y:265},
+ {x:920,y:265}
+];
+
+const length=path.slice(1).reduce(
+ (s,p,i)=>s+Math.hypot(p.x-path[i].x,p.y-path[i].y),0
+);
+
+const defs={
+ vampire:{cost:65,range:140,damage:14,rate:.8,color:"#e45b91"},
+ priest:{cost:75,range:155,damage:22,rate:1.2,color:"#ffe59b"},
+ mage:{cost:90,range:150,damage:9,rate:.6,color:"#70dfff"},
+ archer:{cost:55,range:185,damage:11,rate:.45,color:"#a5dc82"},
+ alchemist:{cost:100,range:125,damage:27,rate:1.5,color:"#a9ee67"}
+};
+
+let gold=180,lives=20,wave=0,kills=0;
+let towers=[],enemies=[],shots=[],particles=[];
+let chosen=null,selected=null,playing=false,spawning=false;
+let remaining=0,spawnTimer=0,last=0,time=0;
+let toastTimer=0,rewarded=false;
+
+function pointOnPath(distance){
+ let d=distance;
+ for(let i=1;i<path.length;i++){
+  const a=path[i-1],b=path[i];
+  const len=Math.hypot(b.x-a.x,b.y-a.y);
+  if(d<=len){
+   const t=d/len;
+   return {x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t};
+  }
+  d-=len;
+ }
+ return path[path.length-1];
+}
+
+function message(text){
+ const el=$("message");
+ el.textContent=text;
+ el.style.display="block";
+ clearTimeout(toastTimer);
+ toastTimer=setTimeout(()=>el.style.display="none",1800);
+}
+
+function updateHUD(){
+ $("gold").textContent=gold;
+ $("lives").textContent=lives;
+ $("wave").textContent=wave;
+ $("kills").textContent=kills;
+}
+
+function drawBackground(){
+ ctx.fillStyle="#101827";
+ ctx.fillRect(0,0,W,H);
+
+ // Moon
+ ctx.fillStyle="#d9d2b4";
+ ctx.beginPath();ctx.arc(750,75,37,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle="#101827";
+ ctx.beginPath();ctx.arc(766,62,34,0,Math.PI*2);ctx.fill();
+
+ // Stars
+ for(let i=0;i<55;i++){
+  const x=(i*137)%W,y=(i*79)%H;
+  ctx.fillStyle=i%3?"#77869a":"#e4d7a8";
+  ctx.fillRect(x,y,2,2);
+ }
+
+ // Ground
+ ctx.fillStyle="#192a29";
+ ctx.fillRect(0,100,W,H-100);
+
+ // Path
+ ctx.lineCap="round";
+ ctx.lineJoin="round";
+ ctx.strokeStyle="#594c4b";
+ ctx.lineWidth=62;
+ ctx.beginPath();
+ path.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));
+ ctx.stroke();
+
+ ctx.strokeStyle="#78675c";
+ ctx.lineWidth=3;
+ ctx.setLineDash([9,13]);
+ ctx.stroke();
+ ctx.setLineDash([]);
+
+ // Gravestones
+ for(let i=0;i<18;i++){
+  const x=35+(i*83)%820;
+  const y=115+(i*113)%450;
+  if(path.some(p=>Math.hypot(p.x-x,p.y-y)<75))continue;
+  ctx.fillStyle="#53615d";
+  ctx.fillRect(x-10,y-13,20,25);
+  ctx.beginPath();
+  ctx.arc(x,y-13,10,Math.PI,0);
+  ctx.fill();
+  ctx.fillStyle="#87918a";
+  ctx.fillRect(x-2,y-13,3,12);
+ }
+
+ // Dead trees
+ for(const [x,y] of [[55,490],[835,115],[820,530],[270,90]]){
+  ctx.strokeStyle="#403b40";ctx.lineWidth=9;
+  ctx.beginPath();ctx.moveTo(x,y+30);ctx.lineTo(x,y-25);
+  ctx.moveTo(x,y-5);ctx.lineTo(x-22,y-30);
+  ctx.moveTo(x,y-12);ctx.lineTo(x+24,y-38);
+  ctx.stroke();
+ }
+}
+
+function drawTower(t){
+ const def=defs[t.type];
+ ctx.save();
+ ctx.translate(t.x,t.y);
+
+ ctx.fillStyle="#090e18";
+ ctx.beginPath();ctx.ellipse(0,9,19,10,0,0,Math.PI*2);ctx.fill();
+
+ ctx.fillStyle=def.color;
+ ctx.globalAlpha=.18;
+ ctx.beginPath();ctx.arc(0,0,def.range,0,Math.PI*2);ctx.fill();
+ ctx.globalAlpha=1;
+
+ ctx.fillStyle="#242b3b";
+ ctx.fillRect(-12,-17,24,27);
+ ctx.fillStyle=def.color;
+
+ if(t.type==="vampire"){
+  ctx.beginPath();ctx.moveTo(-12,-10);ctx.lineTo(-22,12);
+  ctx.lineTo(0,5);ctx.lineTo(22,12);ctx.lineTo(12,-10);
+  ctx.fill();
+  ctx.fillStyle="#f0c5d4";
+  ctx.fillRect(-5,-18,10,12);
+ }else if(t.type==="priest"){
+  ctx.fillRect(-4,-24,8,24);
+  ctx.fillRect(-11,-18,22,6);
+ }else if(t.type==="mage"){
+  ctx.beginPath();ctx.moveTo(0,-29);ctx.lineTo(-14,-5);
+  ctx.lineTo(14,-5);ctx.fill();
+  ctx.fillRect(-3,-5,6,15);
+ }else if(t.type==="archer"){
+  ctx.fillRect(-4,-27,8,29);
+  ctx.strokeStyle="#e5d2a0";ctx.lineWidth=3;
+  ctx.beginPath();ctx.arc(0,-12,13,-1.2,1.2);ctx.stroke();
+ }else{
+  ctx.fillStyle="#a9ee67";
+  ctx.beginPath();ctx.arc(0,-13,12,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle="#273b2b";
+  ctx.fillRect(-5,-18,10,10);
+ }
+ ctx.restore();
+}
+
+function drawEnemy(e){
+ ctx.save();ctx.translate(e.x,e.y);
+ ctx.fillStyle="#080b12";
+ ctx.beginPath();ctx.ellipse(0,10,12,5,0,0,Math.PI*2);ctx.fill();
+
+ ctx.fillStyle=e.type==="boss"?"#b94c66":
+ e.type==="imp"?"#d66c55":"#c2c8c7";
+ ctx.fillRect(-8,-9,16,18);
+ ctx.fillRect(-7,-18,14,12);
+
+ if(e.type==="imp"){
+  ctx.beginPath();ctx.moveTo(-7,-15);ctx.lineTo(-15,-27);
+  ctx.lineTo(-2,-20);ctx.fill();
+  ctx.beginPath();ctx.moveTo(7,-15);ctx.lineTo(15,-27);
+  ctx.lineTo(2,-20);ctx.fill();
+ }
+ ctx.fillStyle="#ffdf8b";
+ ctx.fillRect(-4,-14,3,3);ctx.fillRect(3,-14,3,3);
+
+ // Health bar
+ ctx.fillStyle="#271d28";ctx.fillRect(-12,-25,24,4);
+ ctx.fillStyle="#79d879";
+ ctx.fillRect(-12,-25,24*Math.max(0,e.hp/e.maxHp),4);
+ ctx.restore();
+}
+
+function draw(){
+ ctx.clearRect(0,0,W,H);
+ drawBackground();
+ for(const t of towers)drawTower(t);
+ for(const e of enemies)drawEnemy(e);
+
+ for(const s of shots){
+  ctx.fillStyle=s.color;
+  ctx.beginPath();ctx.arc(s.x,s.y,5,0,Math.PI*2);ctx.fill();
+ }
+ for(const p of particles){
+  ctx.globalAlpha=Math.max(0,p.life);
+  ctx.fillStyle=p.color;
+  ctx.fillRect(p.x,p.y,4,4);
+  ctx.globalAlpha=1;
+ }
+ if(selected){
+  ctx.strokeStyle="#fff1a6";ctx.lineWidth=2;
+  ctx.beginPath();ctx.arc(selected.x,selected.y,24,0,Math.PI*2);ctx.stroke();
+ }
+}
+
+function spawnEnemy(){
+ const boss=wave%5===0&&remaining===1;
+ const imp=!boss&&Math.random()<.3;
+ const hp=boss?360+wave*55:imp?38+wave*9:65+wave*13;
+ enemies.push({
+  ...pointOnPath(0),distance:0,
+  hp,maxHp:hp,
+  speed:boss?34:imp?85:52,
+  type:boss?"boss":imp?"imp":"skeleton",
+  slow:0
+ });
+}
+
+function startWave(){
+ if(spawning||!playing)return;
+ wave++;
+ remaining=7+wave*2;
+ spawnTimer=0;
+ spawning=true;
+ rewarded=false;
+ message("Wave "+wave+" approaches!");
+ updateHUD();
+}
+
+function placeTower(x,y){
+ if(!chosen)return;
+ const def=defs[chosen];
+ if(gold<def.cost){message("Not enough coins!");return;}
+ if(path.some(p=>Math.hypot(p.x-x,p.y-y)<65)){
+  message("You can't build on the path!");
+  return;
+ }
+ if(towers.some(t=>Math.hypot(t.x-x,t.y-y)<42)){
+  message("Too close to another tower!");
+  return;
+ }
+ const tower={x,y,type:chosen,level:1,cooldown:0};
+ towers.push(tower);
+ gold-=def.cost;
+ chosen=null;
+ document.querySelectorAll("[data-t]").forEach(b=>b.classList.remove("selected"));
+ updateHUD();
+}
+
+function fireTower(t){
+ const def=defs[t.type];
+ const range=def.range+(t.level-1)*12;
+ const target=enemies
+  .filter(e=>e.hp>0&&Math.hypot(e.x-t.x,e.y-t.y)<range)
+  .sort((a,b)=>b.distance-a.distance)[0];
+ if(!target)return;
+ t.cooldown=def.rate/(1+(t.level-1)*.12);
+ shots.push({
+  x:t.x,y:t.y,target,damage:def.damage*(1+(t.level-1)*.4),
+  color:def.color,type:t.type
+ });
+}
+
+function upgrade(){
+ if(!selected){message("Select a tower first.");return;}
+ const cost=selected.level*45;
+ if(gold<cost){message("Not enough coins!");return;}
+ gold-=cost;
+ selected.level++;
+ updateHUD();
+ message("Tower upgraded!");
+}
+
+function finishIfNeeded(){
+ if(spawning||remaining>0||enemies.length)return;
+ if(!rewarded){
+  gold+=35+wave*5;
+  rewarded=true;
+  updateHUD();
+  message("Wave cleared! Bonus coins earned.");
+ }
+}
+
+// Tower selection buttons
+document.querySelectorAll("[data-t]").forEach(button=>{
+ button.addEventListener("click",()=>{
+  chosen=button.dataset.t;
+  selected=null;
+  document.querySelectorAll("[data-t]").forEach(b=>
+   b.classList.toggle("selected",b===button)
+  );
+  message("Tap an empty patch of ground to build.");
+ });
+});
+
+$("playBtn").addEventListener("click",()=>{
+ $("panel").style.display="none";
+ playing=true;
+});
+
+$("waveBtn").addEventListener("click",startWave);
+$("upgradeBtn").addEventListener("click",upgrade);
+
+$("cancelBtn").addEventListener("click",()=>{
+ chosen=null;
+ selected=null;
+ document.querySelectorAll("[data-t]").forEach(b=>
+  b.classList.remove("selected")
+ );
+ message("Selection cancelled.");
+});
+
+// Mobile and mouse controls
+canvas.addEventListener("pointerdown",event=>{
+ if(!playing)return;
+
+ const rect=canvas.getBoundingClientRect();
+ const x=(event.clientX-rect.left)/rect.width*W;
+ const y=(event.clientY-rect.top)/rect.height*H;
+
+ const tower=towers.find(t=>Math.hypot(t.x-x,t.y-y)<25);
+
+ if(tower){
+  selected=tower;
+  chosen=null;
+  document.querySelectorAll("[data-t]").forEach(b=>
+   b.classList.remove("selected")
+  );
+  message(tower.type.toUpperCase()+" — Level "+tower.level);
+  return;
+ }
+
+ if(chosen){
+  placeTower(x,y);
+  return;
+ }
+
+ selected=null;
+});
+
+function burst(x,y,color,count=7){
+ for(let i=0;i<count;i++){
+  const angle=Math.random()*Math.PI*2;
+  const speed=25+Math.random()*65;
+  particles.push({
+   x,y,
+   vx:Math.cos(angle)*speed,
+   vy:Math.sin(angle)*speed,
+   life:.5+Math.random()*.5,
+   color
+  });
+ }
+}
+
+function damageEnemy(enemy,damage,type){
+ enemy.hp-=damage;
+
+ if(type==="mage"){
+  enemy.slow=1.3;
+ }
+ if(type==="alchemist"){
+  for(const other of enemies){
+   if(other!==enemy&&Math.hypot(
+    other.x-enemy.x,other.y-enemy.y
+   )<48){
+    other.hp-=damage*.45;
+   }
+  }
+  burst(enemy.x,enemy.y,"#a9ee67",9);
+ }
+
+ if(enemy.hp<=0){
+  enemy.hp=0;
+  gold+=enemy.type==="boss"?90:enemy.type==="imp"?9:13;
+  kills++;
+  burst(enemy.x,enemy.y,"#d6c5a1",8);
+  updateHUD();
+ }
+}
+
+function update(dt){
+ time+=dt;
+
+ // Spawn enemies gradually
+ if(spawning){
+  spawnTimer-=dt;
+  if(spawnTimer<=0&&remaining>0){
+   spawnEnemy();
+   remaining--;
+   spawnTimer=.75;
+  }
+  if(remaining<=0)spawning=false;
+ }
+
+ // Move enemies along the path
+ for(const enemy of enemies){
+  if(enemy.hp<=0)continue;
+
+  const slowFactor=enemy.slow>0?.48:1;
+  enemy.slow=Math.max(0,enemy.slow-dt);
+  enemy.distance+=enemy.speed*slowFactor*dt;
+
+  const pos=pointOnPath(enemy.distance);
+  enemy.x=pos.x;
+  enemy.y=pos.y;
+
+  if(enemy.distance>=length){
+   enemy.hp=0;
+   lives-=enemy.type==="boss"?5:1;
+   updateHUD();
+   burst(enemy.x,enemy.y,"#d66c55",6);
+  }
+ }
+
+ enemies=enemies.filter(e=>e.hp>0&&e.distance<length);
+
+ // Towers attack
+ for(const tower of towers){
+  tower.cooldown-=dt;
+  if(tower.cooldown<=0)fireTower(tower);
+ }
+
+ // Projectiles chase their targets
+ for(const shot of shots){
+  if(!shot.target||shot.target.hp<=0){
+   shot.dead=true;
+   continue;
+  }
+
+  const dx=shot.target.x-shot.x;
+  const dy=shot.target.y-shot.y;
+  const distance=Math.hypot(dx,dy);
+  const speed=430*dt;
+
+  if(distance<speed+5){
+   damageEnemy(shot.target,shot.damage,shot.type);
+   shot.dead=true;
+
+   if(shot.type==="vampire"&&lives<20){
+    lives=Math.min(20,lives+1);
+    updateHUD();
+   }
+  }else{
+   shot.x+=dx/distance*speed;
+   shot.y+=dy/distance*speed;
+  }
+ }
+ shots=shots.filter(s=>!s.dead);
+
+ // Floating particles
+ for(const p of particles){
+  p.x+=p.vx*dt;
+  p.y+=p.vy*dt;
+  p.life-=dt*1.4;
+ }
+ particles=particles.filter(p=>p.life>0);
+
+ finishIfNeeded();
+
+ if(lives<=0){
+  lives=0;
+  playing=false;
+  $("panel").style.display="flex";
+  $("box").innerHTML=
+   "<h1>THE GRAVEYARD HAS FALLEN</h1>"+
+   "<p>You survived "+wave+" waves and defeated "+kills+" enemies.</p>"+
+   "<button id='restartBtn'>TRY AGAIN</button>";
+  $("restartBtn").addEventListener("click",()=>{
+   gold=180;lives=20;wave=0;kills=0;
+   towers=[];enemies=[];shots=[];particles=[];
+   chosen=null;selected=null;
+   spawning=false;remaining=0;
+   updateHUD();
+   $("panel").style.display="none";
+   playing=true;
+   message("The graveyard awaits...");
+  });
+ }
+}
+
+function frame(timestamp){
+ const dt=Math.min((timestamp-last)/1000||0,.04);
+ last=timestamp;
+
+ if(playing)update(dt);
+
+ ctx.setTransform(
+  canvas.width/W,0,0,canvas.height/H,0,0
+ );
+ draw();
+
+ requestAnimationFrame(frame);
+}
+
+updateHUD();
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
